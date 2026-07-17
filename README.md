@@ -8,4 +8,4 @@ Funciona con un asistente de IA para guiar a los usuarios según las peticiones 
 * SqlAlchemy
 * Ollama
 
-Este proyecto es parte del proyecto de titulo para la carrera de Tecnico en Programación Computacional
+Esta aplicación es parte del proyecto de titulo para la carrera de Tecnico en Programación Computacional
