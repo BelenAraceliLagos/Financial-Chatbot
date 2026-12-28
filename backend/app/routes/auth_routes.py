@@ -20,10 +20,6 @@ router = APIRouter(
     tags=["Auth"]
 )
 
-SECRET_KEY = "financial_chatbot_secret"
-ALGORITHM = "HS256"
-
-
 def get_db():
 
     db = SessionLocal()

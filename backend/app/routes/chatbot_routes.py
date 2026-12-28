@@ -1,4 +1,7 @@
+import math
+
 from fastapi import APIRouter, Depends
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from fastapi.security import HTTPBearer
 from jose import jwt
@@ -9,10 +12,7 @@ from app.schemas.chat_schema import ChatRequest
 from app.models.credit_model import Credit
 from app.services.intent_service import detect_intent
 
-from app.routes.auth_routes import (
-    SECRET_KEY,
-    ALGORITHM
-)
+from app.utils.jwt_handler import ALGORITHM, SECRET_KEY
 
 router = APIRouter(
     prefix="/chat",
@@ -41,6 +41,24 @@ def get_db():
 # =========================================
 
 chat_sessions = {}
+
+
+def parse_positive_amount(value: str, field: str) -> float:
+    normalized = value.replace("$", "").replace(" ", "").replace(".", "").replace(",", ".")
+    try:
+        amount = float(normalized)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Ingresa {field} como un número.",
+        ) from exc
+
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field.capitalize()} debe ser mayor que cero.",
+        )
+    return amount
 
 
 # =========================================
@@ -114,7 +132,7 @@ def chatbot_message(
                     f"""
 Perfecto {user.full_name}.
 
-¿Qué monto deseas solicitar?
+¿Qué monto deseas solicitar? Escríbelo en números.
                     """
             }
 
@@ -134,7 +152,7 @@ Perfecto {user.full_name}.
                     f"""
 Excelente {user.full_name}.
 
-¿Cuánto deseas invertir?
+¿Cuánto deseas invertir? Escríbelo en números.
                     """
             }
 
@@ -185,7 +203,7 @@ Puedo ayudarte con:
 
         if session["step"] == "amount":
 
-            session["data"]["amount"] = float(message)
+            session["data"]["amount"] = parse_positive_amount(message, "el monto")
             session["step"] = "months"
 
             return {
@@ -197,7 +215,19 @@ Puedo ayudarte con:
 
         if session["step"] == "months":
 
-            session["data"]["months"] = int(message)
+            try:
+                months = int(message)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Ingresa la cantidad de cuotas como un número entero.",
+                ) from exc
+            if months < 1 or months > 480:
+                raise HTTPException(
+                    status_code=422,
+                    detail="La cantidad de cuotas debe estar entre 1 y 480.",
+                )
+            session["data"]["months"] = months
             session["step"] = "salary"
 
             return {
@@ -209,7 +239,7 @@ Puedo ayudarte con:
 
         if session["step"] == "salary":
 
-            salary = float(message)
+            salary = parse_positive_amount(message, "el ingreso mensual")
 
             data = session["data"]
 
@@ -277,7 +307,7 @@ Ahora puedes firmar tu contrato digital.
 
         if session["step"] == "amount":
 
-            session["data"]["amount"] = float(message)
+            session["data"]["amount"] = parse_positive_amount(message, "el monto")
             session["step"] = "risk"
 
             return {

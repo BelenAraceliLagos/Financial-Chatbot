@@ -1,8 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
 import base64
-import os
+import binascii
+from pathlib import Path
+from xml.sax.saxutils import escape
 
 from sqlalchemy.orm import Session
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from jose import JWTError, jwt
+from fastapi.responses import FileResponse
 
 from reportlab.platypus import (
     SimpleDocTemplate,
@@ -22,11 +27,16 @@ from reportlab.lib.units import inch
 from app.schemas.signature_schema import SignatureRequest
 from app.database.connection import SessionLocal
 from app.models.credit_model import Credit
+from app.models.user import User
+from app.utils.jwt_handler import ALGORITHM, SECRET_KEY
 
 router = APIRouter(
     prefix="/signature",
     tags=["Signature"]
 )
+
+security = HTTPBearer()
+CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "contracts"
 
 
 def get_db():
@@ -39,11 +49,32 @@ def get_db():
         db.close()
 
 
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db),
+):
+    try:
+        payload = jwt.decode(
+            credentials.credentials,
+            SECRET_KEY,
+            algorithms=[ALGORITHM],
+        )
+    except JWTError as exc:
+        raise HTTPException(status_code=401, detail="Token inválido") from exc
+
+    email = payload.get("sub")
+    user = db.query(User).filter(User.email == email).first() if email else None
+    if user is None:
+        raise HTTPException(status_code=401, detail="Usuario no autenticado")
+    return user
+
+
 @router.post("/sign/{credit_id}")
 def sign_contract(
     credit_id: int,
     request: SignatureRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
 
     credit = db.query(Credit).filter(
@@ -57,6 +88,9 @@ def sign_contract(
             detail="Producto no encontrado"
         )
 
+    if credit.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Producto no encontrado")
+
     if credit.status == "Rechazado":
 
         raise HTTPException(
@@ -64,32 +98,31 @@ def sign_contract(
             detail="No se puede firmar un crédito rechazado"
         )
 
-    # GUARDAR FIRMA
+    if credit.signed == "Yes":
+        raise HTTPException(status_code=400, detail="El contrato ya fue firmado")
 
-    credit.signed = "Yes"
-    credit.signed_by = credit.user_name
+    try:
+        signature_data = request.signature.split(",", 1)[1]
+        signature_bytes = base64.b64decode(signature_data, validate=True)
+    except (IndexError, binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Firma inválida") from exc
 
-    db.commit()
+    if not request.signature.startswith("data:image/png;base64,"):
+        raise HTTPException(status_code=422, detail="La firma debe ser una imagen PNG")
 
-    if not os.path.exists("contracts"):
-        os.makedirs("contracts")
+    CONTRACTS_DIR.mkdir(parents=True, exist_ok=True)
+    signature_path = CONTRACTS_DIR / f"signature_{credit.id}.png"
 
-    signature_data = request.signature.split(",")[1]
+    with signature_path.open("wb") as f:
 
-    signature_path = (
-        f"contracts/signature_{credit.id}.png"
-    )
-
-    with open(signature_path, "wb") as f:
-
-        f.write(base64.b64decode(signature_data))
+        f.write(signature_bytes)
 
     # PDF
 
-    pdf_path = f"contracts/contract_{credit.id}.pdf"
+    pdf_path = CONTRACTS_DIR / f"contract_{credit.id}.pdf"
 
     doc = SimpleDocTemplate(
-        pdf_path,
+        str(pdf_path),
         pagesize=letter,
         rightMargin=40,
         leftMargin=40,
@@ -283,7 +316,7 @@ def sign_contract(
         Firmado electrónicamente por:<br/><br/>
 
         <font size="14">
-        <b>{credit.user_name}</b>
+        <b>{escape(credit.user_name)}</b>
         </font>
         """,
         styles["BodyText"]
@@ -294,7 +327,7 @@ def sign_contract(
     elements.append(Spacer(1, 20))
 
     signature_image = Image(
-        signature_path,
+        str(signature_path),
         width=2.5 * inch,
         height=1 * inch
     )
@@ -319,8 +352,32 @@ def sign_contract(
 
     doc.build(elements)
 
+    credit.signed = "Yes"
+    credit.signed_by = credit.user_name
+    db.commit()
+
     return {
         "message": "Contrato firmado correctamente",
-        "contract_url":
-            f"http://localhost:8000/contracts/contract_{credit.id}.pdf"
+        "contract_url": f"/signature/contract/{credit.id}"
     }
+
+
+@router.get("/contract/{credit_id}")
+def download_contract(
+    credit_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    credit = db.query(Credit).filter(Credit.id == credit_id).first()
+    if credit is None or credit.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Contrato no encontrado")
+
+    contract_path = CONTRACTS_DIR / f"contract_{credit_id}.pdf"
+    if not contract_path.is_file():
+        raise HTTPException(status_code=404, detail="Contrato no encontrado")
+
+    return FileResponse(
+        contract_path,
+        media_type="application/pdf",
+        filename=f"contrato_{credit_id}.pdf",
+    )

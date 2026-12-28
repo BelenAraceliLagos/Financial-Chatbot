@@ -12,10 +12,7 @@ from app.database.connection import SessionLocal
 from app.models.credit_model import Credit
 from app.models.user import User
 
-from app.routes.auth_routes import (
-    SECRET_KEY,
-    ALGORITHM
-)
+from app.utils.jwt_handler import ALGORITHM, SECRET_KEY
 
 router = APIRouter(
     prefix="/credits",

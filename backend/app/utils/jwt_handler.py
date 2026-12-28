@@ -1,8 +1,7 @@
 from datetime import datetime, timedelta
 from jose import jwt
 
-SECRET_KEY = "financial_chatbot_secret"
-ALGORITHM = "HS256"
+from app.config import ALGORITHM, SECRET_KEY
 
 
 def create_access_token(data: dict):
